@@ -1,0 +1,12 @@
+# Environment / secrets — never commit
+.env
+
+# Python virtual environment
+myvenv/
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+# Playwright MCP cache
+.playwright-mcp/
