@@ -1,13 +1,13 @@
 # Azure AI Foundry — REST API Samples (Python)
 
-A collection of Python scripts that call Azure AI Foundry REST endpoints directly using Bearer token authentication (`az login` / `AzureCliCredential`). No SDK required — raw `requests` calls with documented schemas.
+A collection of Python scripts that call Azure AI Foundry REST endpoints directly using Bearer token authentication. Includes raw `requests` calls, workflow (multi-agent) invocation with SSE streaming, and agent lifecycle management.
 
 ---
 
 ## Prerequisites
 
 - Python 3.10+
-- `az login` completed for your tenant
+- `az login` completed for your tenant (or a pre-fetched `AZURE_ACCESS_TOKEN` — see [Authentication](#authentication))
 - `.env` file configured (copy `.env.sample` and fill in your values)
 
 ### Install dependencies
@@ -23,6 +23,7 @@ pip install -r requirements.txt
 requests
 azure-identity
 python-dotenv
+azure-ai-projects
 ```
 
 ---
@@ -35,9 +36,12 @@ All scripts read from a shared `.env` file. Copy `.env.sample` to `.env` and fil
 |---|---|
 | `AZURE_AI_FOUNDRY_ENDPOINT` | Project-level endpoint: `https://<account>.services.ai.azure.com/api/projects/<project>` |
 | `AZURE_TENANT_ID` | Your Azure Entra ID tenant ID |
-| `OPPORTUNITY_DATA_AGENT_MODEL` | Model deployment name (e.g., `gpt-4.1`) |
+| `AZURE_AI_FOUNDRY_MODEL` | Default model deployment name (e.g., `gpt-5.1`) |
+| `OPPORTUNITY_DATA_AGENT_MODEL` | Agent model deployment name (e.g., `gpt-4.1`) |
 | `AZURE_AUTH_SCOPE` | Auth scope for token acquisition (`https://ai.azure.com/.default`) |
 | `AGENTS_API_VERSION` | Foundry Agents API version (`2025-11-15-preview`) |
+| `DEFAULT_WF_INPUT` | JSON string sent as user input to the workflow scripts |
+| `AZURE_ACCESS_TOKEN` | *(Optional)* Pre-fetched Bearer token — bypasses `AzureCliCredential` |
 
 **Reference:** [Microsoft Foundry Project REST Reference (preview)](https://learn.microsoft.com/en-us/azure/foundry/reference/foundry-project-rest-preview)
 
@@ -172,16 +176,87 @@ python delete_agent.py                  # prompted interactively
 
 ---
 
+### `Run-WF-REST.py`
+
+> Calls the **Segmentation Demo Workflow** via raw REST with **SSE streaming output**. All HTTP calls use `requests` directly — no SDK.
+
+**What it does:**
+1. Acquires a Bearer token (see [Authentication](#authentication))
+2. Creates a new conversation via `POST /openai/conversations` (required for workflow agents)
+3. POSTs to `/openai/responses` with `"stream": true` and reads Server-Sent Events line-by-line
+4. Prints text deltas to the terminal as they stream, then summarises token usage
+
+**API used:** Foundry Conversations API + Responses API (streaming)
+
+| | Value |
+|---|---|
+| Create conversation | `POST {ENDPOINT}/openai/conversations` |
+| Invoke workflow | `POST {ENDPOINT}/openai/responses` |
+| API version | `AGENTS_API_VERSION` (`2025-11-15-preview`) |
+| Auth scope | `https://ai.azure.com/.default` |
+
+**Request body (responses):**
+```json
+{
+  "agent":        {"type": "agent_reference", "name": "<workflow-name>"},
+  "conversation": {"id": "<conversation_id>"},
+  "input":        "<JSON string from DEFAULT_WF_INPUT>",
+  "stream":       true
+}
+```
+
+**SSE event types handled:** `response.created`, `response.output_text.delta`, `response.output_item.done`, `response.completed`
+
+**Run:**
+```bash
+python Run-WF-REST.py
+```
+
+---
+
+### `Run-WF-PythonSDK.py`
+
+> Same workflow invocation as `Run-WF-REST.py` but written as a **flat script** (no helper functions). Uses the same REST calls under the hood. Useful as a minimal, readable reference.
+
+**What it does:**
+1. Authenticates and acquires a Bearer token
+2. Creates a conversation
+3. Streams the workflow response via SSE
+4. Prints deltas live and shows token usage at the end
+
+**Run:**
+```bash
+python Run-WF-PythonSDK.py
+```
+
+---
+
+### `call_ecpd_agent.py`
+
+> Calls a **regular (non-workflow) Foundry agent** (`vz-seg-ecpd-agent`) via REST. Does not require a pre-created conversation — workflow agents do, regular agents do not.
+
+**Run:**
+```bash
+python call_ecpd_agent.py
+```
+
+---
+
 ## API Architecture Summary
 
 ```
 Azure AI Foundry Project Endpoint
   https://<account>.services.ai.azure.com/api/projects/<project>
   │
-  ├── /openai/responses          ← Responses API (stateless, no agent object needed)
-  │     api-version: 2025-04-01-preview
+  ├── /openai/conversations      ← Conversations API (required for workflow agents)
+  │     api-version: 2025-11-15-preview
+  │     POST /openai/conversations   → returns conversation_id
   │
-  └── /agents                    ← Foundry Agents API (new, visible in Foundry UI)
+  ├── /openai/responses          ← Responses API (invoke agent or workflow)
+  │     api-version: 2025-11-15-preview
+  │     POST with stream: true   → Server-Sent Events
+  │
+  └── /agents                    ← Foundry Agents API (CRUD for prompt agents)
         api-version: 2025-11-15-preview
         ├── POST   /agents            create agent
         ├── GET    /agents            list agents
@@ -190,10 +265,26 @@ Azure AI Foundry Project Endpoint
 
 > **Note:** The legacy OpenAI Assistants API (`/assistants`, `api-version: v1`) is a separate compatibility layer. Agents created there are **not** visible in the new Azure AI Foundry portal. Always use `/agents` with `api-version: 2025-11-15-preview` for new development.
 
-### Authentication
+---
 
-All scripts use `AzureCliCredential` (requires `az login`):
-```bash
-az login --tenant <your-tenant-id>
-```
+## Authentication
+
+Scripts resolve credentials in this order:
+
+1. **`AZURE_ACCESS_TOKEN` env var** — set a pre-fetched token to bypass `az` subprocess issues (e.g., Windows Store Python sandbox). Get the value with:
+   ```powershell
+   az account get-access-token --resource https://ai.azure.com --tenant <tenant-id> --query accessToken -o tsv
+   ```
+   Add to `.env`:
+   ```
+   AZURE_ACCESS_TOKEN=eyJ...
+   ```
+
+2. **`AzureCliCredential`** — requires `az login`. Tries with a 15-second timeout:
+   ```bash
+   az login --tenant <your-tenant-id>
+   ```
+
+3. **`InteractiveBrowserCredential`** — opens a browser window for interactive sign-in as a last resort.
+
 Token is acquired for scope `https://ai.azure.com/.default` and passed as `Authorization: Bearer <token>`.
