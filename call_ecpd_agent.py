@@ -31,8 +31,8 @@ TENANT_ID          = (
 AUTH_SCOPE         = os.getenv("AZURE_AUTH_SCOPE", "https://ai.azure.com/.default")
 AGENTS_API_VERSION = os.getenv("AGENTS_API_VERSION", "2025-11-15-preview")
 
-# AGENT_NAME         = "vz-seg-ecpd-agent"
-AGENT_NAME = "Segmentation-Demo-WF"
+AGENT_NAME         = "vz-seg-ecpd-agent"
+# AGENT_NAME = "Segmentation-Demo-WF"
 DEFAULT_COMPANY    = "Ameresco Inc"
 
 # ── Auth helpers ──────────────────────────────────────────────────────────────
